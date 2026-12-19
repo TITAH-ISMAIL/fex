@@ -1,0 +1,326 @@
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileKind {
+    Directory,
+    Symlink,
+    Image,
+    Audio,
+    Video,
+    Archive,
+    Code,
+    Document,
+    Text,
+    Executable,
+    Other,
+}
+
+impl FileKind {
+    /// Two-column icon cell used in tables and directory previews.
+    /// Multi-character glyphs are not padded so they fit in two columns.
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Directory => "\u{f07b} ",
+            Self::Symlink => "\u{f0c1} ",
+            Self::Image => "\u{f03e} ",
+            Self::Audio => "\u{f001} ",
+            Self::Video => "\u{f03d} ",
+            Self::Archive => "\u{f187} ",
+            Self::Code => "\u{f121} ",
+            Self::Document => "\u{f15c} ",
+            Self::Text => "\u{f0f6} ",
+            Self::Executable => "\u{f120} ",
+            Self::Other => "\u{f15b} ",
+        }
+    }
+
+    /// Glyph without the trailing cell padding.
+    pub fn glyph(self) -> &'static str {
+        self.icon().trim_end()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub name: String,
+    pub path: PathBuf,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub kind: FileKind,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+    extension: String,
+}
+
+impl Entry {
+    pub fn load(path: PathBuf, name: String) -> Option<Self> {
+        let link_meta = fs::symlink_metadata(&path).ok()?;
+        let is_symlink = link_meta.file_type().is_symlink();
+        let meta = if is_symlink {
+            fs::metadata(&path).unwrap_or(link_meta)
+        } else {
+            link_meta
+        };
+
+        let is_dir = meta.is_dir();
+        let size = if is_dir { 0 } else { meta.len() };
+        let modified = meta.modified().ok();
+        let extension = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+
+        let kind = if is_dir {
+            FileKind::Directory
+        } else if is_symlink {
+            FileKind::Symlink
+        } else {
+            let kind = classify(&extension);
+            if kind == FileKind::Other && is_executable(&meta) {
+                FileKind::Executable
+            } else {
+                kind
+            }
+        };
+
+        Some(Self {
+            name,
+            path,
+            is_dir,
+            is_symlink,
+            kind,
+            size,
+            modified,
+            extension,
+        })
+    }
+
+    /// Images, and symlinks whose own name has an image extension. The preview
+    /// decodes the target through the link when it exists.
+    pub fn is_image(&self) -> bool {
+        self.kind == FileKind::Image
+            || (self.kind == FileKind::Symlink && classify(&self.extension) == FileKind::Image)
+    }
+
+    /// Human description of the file type, shown in the preview panel.
+    pub fn kind_label(&self) -> String {
+        if self.is_dir {
+            return if self.is_symlink {
+                "Folder · symlink".to_string()
+            } else {
+                "Folder".to_string()
+            };
+        }
+
+        let ext = self.extension.as_str();
+        let upper = || ext.to_ascii_uppercase();
+        match self.kind {
+            FileKind::Directory => "Folder".to_string(),
+            FileKind::Symlink => {
+                if ext.is_empty() {
+                    "Symbolic link".to_string()
+                } else {
+                    format!("Symbolic link · {}", upper())
+                }
+            }
+            FileKind::Code => match ext {
+                "rs" => "Rust source".to_string(),
+                "py" => "Python source".to_string(),
+                "js" | "mjs" | "cjs" => "JavaScript".to_string(),
+                "ts" | "mts" => "TypeScript".to_string(),
+                "tsx" | "jsx" => "React source".to_string(),
+                "go" => "Go source".to_string(),
+                "c" | "h" => "C source".to_string(),
+                "cc" | "cpp" | "cxx" | "hpp" | "hh" => "C++ source".to_string(),
+                "java" | "kt" | "kts" => "JVM source".to_string(),
+                "rb" => "Ruby source".to_string(),
+                "php" => "PHP source".to_string(),
+                "swift" => "Swift source".to_string(),
+                "cs" => "C# source".to_string(),
+                "lua" => "Lua source".to_string(),
+                "sh" | "bash" | "zsh" | "fish" => "Shell script".to_string(),
+                "html" | "htm" => "HTML document".to_string(),
+                "css" | "scss" | "sass" | "less" => "Stylesheet".to_string(),
+                "sql" => "SQL script".to_string(),
+                "toml" => "TOML config".to_string(),
+                "yaml" | "yml" => "YAML config".to_string(),
+                "json" | "jsonc" => "JSON data".to_string(),
+                "xml" | "svg" => "XML document".to_string(),
+                "md" | "markdown" => "Markdown".to_string(),
+                "dockerfile" | "makefile" => "Build file".to_string(),
+                _ => "Source code".to_string(),
+            },
+            FileKind::Text => match ext {
+                "txt" => "Text file".to_string(),
+                "log" => "Log file".to_string(),
+                "csv" | "tsv" => "Delimited data".to_string(),
+                "ini" | "cfg" | "conf" | "env" => "Config file".to_string(),
+                "rst" => "reStructuredText".to_string(),
+                _ => "Plain text".to_string(),
+            },
+            FileKind::Document => match ext {
+                "pdf" => "PDF document".to_string(),
+                "doc" | "docx" | "odt" | "rtf" => "Word processing".to_string(),
+                "xls" | "xlsx" | "ods" => "Spreadsheet".to_string(),
+                "ppt" | "pptx" | "odp" => "Presentation".to_string(),
+                "epub" | "mobi" => "E-book".to_string(),
+                _ => "Document".to_string(),
+            },
+            FileKind::Image => format!("{} image", upper()),
+            FileKind::Audio => format!("{} audio", upper()),
+            FileKind::Video => format!("{} video", upper()),
+            FileKind::Archive => match ext {
+                "zip" => "ZIP archive".to_string(),
+                "tar" => "TAR archive".to_string(),
+                "gz" | "tgz" => "Gzip archive".to_string(),
+                "xz" | "txz" => "XZ archive".to_string(),
+                "bz2" | "tbz2" => "Bzip2 archive".to_string(),
+                "7z" => "7-Zip archive".to_string(),
+                "rar" => "RAR archive".to_string(),
+                "zst" => "Zstandard archive".to_string(),
+                _ => "Archive".to_string(),
+            },
+            FileKind::Executable => "Executable".to_string(),
+            FileKind::Other => {
+                if ext.is_empty() {
+                    "File".to_string()
+                } else {
+                    format!("{} file", upper())
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortField {
+    Name,
+    Size,
+    Modified,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sort {
+    pub field: SortField,
+    pub descending: bool,
+}
+
+impl Default for Sort {
+    fn default() -> Self {
+        Self {
+            field: SortField::Name,
+            descending: false,
+        }
+    }
+}
+
+/// Sort entries with folders always first. Within a group, `sort.field` is
+/// compared in the requested direction and ties fall back to name order.
+pub fn sort_entries(entries: &mut [Entry], sort: Sort) {
+    entries.sort_by(|a, b| {
+        let folder_order = match (a.is_dir, b.is_dir) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            _ => std::cmp::Ordering::Equal,
+        };
+        if folder_order != std::cmp::Ordering::Equal {
+            return folder_order;
+        }
+
+        let primary = match sort.field {
+            SortField::Name => compare_names(a, b),
+            SortField::Size => a.size.cmp(&b.size),
+            SortField::Modified => a.modified.cmp(&b.modified),
+        };
+        let primary = if sort.descending {
+            primary.reverse()
+        } else {
+            primary
+        };
+
+        primary.then_with(|| compare_names(a, b))
+    });
+}
+
+fn compare_names(a: &Entry, b: &Entry) -> std::cmp::Ordering {
+    a.name
+        .to_lowercase()
+        .cmp(&b.name.to_lowercase())
+        .then_with(|| a.name.cmp(&b.name))
+}
+
+/// Read a directory, optionally including hidden entries, sorted with
+/// directories first and then case-insensitively by name.
+pub fn read_entries(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
+    let mut entries = Vec::new();
+    for item in fs::read_dir(dir)? {
+        let Ok(item) = item else { continue };
+        let name = item.file_name().to_string_lossy().into_owned();
+        if !show_hidden && name.starts_with('.') {
+            continue;
+        }
+        if let Some(entry) = Entry::load(item.path(), name) {
+            entries.push(entry);
+        }
+    }
+    sort_entries(&mut entries, Sort::default());
+    Ok(entries)
+}
+
+fn classify(ext: &str) -> FileKind {
+    match ext {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tif" | "tiff" | "avif"
+        | "heic" | "heif" | "ppm" | "pgm" => FileKind::Image,
+        "mp3" | "wav" | "flac" | "ogg" | "oga" | "opus" | "m4a" | "aac" | "wma" => FileKind::Audio,
+        "mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v" | "mpg" | "mpeg" | "flv" | "wmv" => {
+            FileKind::Video
+        }
+        "zip" | "tar" | "gz" | "tgz" | "bz2" | "tbz2" | "xz" | "txz" | "7z" | "rar" | "zst"
+        | "zstd" | "lz4" | "lzma" | "cab" | "iso" | "deb" | "rpm" | "jar" => FileKind::Archive,
+        "rs" | "py" | "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" | "jsx" | "tsx" | "go" | "c"
+        | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "java" | "kt" | "kts" | "rb" | "php"
+        | "swift" | "cs" | "lua" | "sh" | "bash" | "zsh" | "fish" | "pl" | "r" | "scala" | "ex"
+        | "exs" | "erl" | "hs" | "ml" | "clj" | "vue" | "svelte" | "dart" | "zig" | "nim"
+        | "html" | "htm" | "css" | "scss" | "sass" | "less" | "sql" | "toml" | "yaml" | "yml"
+        | "json" | "jsonc" | "xml" | "md" | "markdown" | "dockerfile" | "makefile" | "mk"
+        | "cmake" | "gradle" | "tf" | "nix" => FileKind::Code,
+        "pdf" | "doc" | "docx" | "odt" | "rtf" | "xls" | "xlsx" | "ods" | "ppt" | "pptx"
+        | "odp" | "epub" | "mobi" => FileKind::Document,
+        "txt" | "log" | "csv" | "tsv" | "ini" | "cfg" | "conf" | "env" | "rst" | "text" => {
+            FileKind::Text
+        }
+        _ => FileKind::Other,
+    }
+}
+
+#[cfg(unix)]
+fn is_executable(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn is_executable(_meta: &fs::Metadata) -> bool {
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_common_extensions() {
+        assert_eq!(classify("rs"), FileKind::Code);
+        assert_eq!(classify("png"), FileKind::Image);
+        assert_eq!(classify("flac"), FileKind::Audio);
+        assert_eq!(classify("mkv"), FileKind::Video);
+        assert_eq!(classify("zst"), FileKind::Archive);
+        assert_eq!(classify("pdf"), FileKind::Document);
+        assert_eq!(classify("txt"), FileKind::Text);
+        assert_eq!(classify("bin"), FileKind::Other);
+    }
+}
