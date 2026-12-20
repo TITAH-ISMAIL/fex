@@ -38,6 +38,7 @@ NAVIGATION:
     PgUp / PgDn        Move by a page
     Enter / l          Enter folder, or open file with the default app
     o                  Open selected file or folder with a chosen app/command
+    K                  Open selected/current folder in kitty
     Backspace / h      Parent folder
     Alt+← / Alt+→      Back / forward in history
     Alt+↑ / Alt+Home   Parent / home folder

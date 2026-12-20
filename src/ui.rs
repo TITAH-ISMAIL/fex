@@ -1633,11 +1633,11 @@ fn render_help(frame: &mut Frame, area: Rect, keymap: &Keymap) {
         &mut lines,
         &help_group(
             keymap,
-            &[Action::Open, Action::OpenWith],
+            &[Action::Open, Action::OpenWith, Action::OpenInKitty],
             CHORD_SEP,
             ACTION_SEP,
         ),
-        "Open default / open with chosen app",
+        "Open default / chosen app / kitty",
     );
     push_help_line(
         &mut lines,
@@ -2750,6 +2750,7 @@ mod tests {
         let help = draw_text(&mut app, 100, 28);
         assert!(help.contains("NAVIGATION"));
         assert!(help.contains("Toggle hidden files"));
+        assert!(help.contains("kitty"));
         assert!(help.contains("Help / quit"));
     }
 

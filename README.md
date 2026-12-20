@@ -77,6 +77,11 @@ open. Narrower terminals get an adapting layout with a full-width file list.
   (`code --new-window`, `"visual studio code"`, `thunar`); the selected path is
   passed as the final argument. Spawn errors stay inline in the dialog so you
   can correct the command.
+- **Open in kitty** — press `K` or choose **Open in kitty** from a folder's
+  context menu (or **Open folder in kitty** from the background menu) to launch
+  `kitty --directory <folder>`. It opens the selected folder, falling back to
+  the current folder when a file is selected or the list is empty. Kitty must
+  be on `PATH`; spawn errors appear in the status line.
 - **Themes and settings** — press `t`, click the gear button, or pick **Theme
   settings…** from the actions menu. Seven built-in palettes (Tokyo Night,
   Dracula, Gruvbox Dark, Nord, Catppuccin Mocha, Solarized Dark, Solarized
@@ -99,10 +104,10 @@ open. Narrower terminals get an adapting layout with a full-width file list.
   keymap. Modal text-entry keys (typing, `Enter`, `Esc` in prompts) remain
   fixed; `Quit` bindings with `Ctrl` or `Alt` also work globally from dialogs.
 - **Context menu** — `m` or right-click opens an actions menu for Open, Open in
-  new tab, Open with…, Copy, Cut, Paste, Duplicate, Rename, Copy path, Delete,
-  New folder, New file, Refresh, Theme settings and Keyboard shortcuts. Shortcut
-  hints update with your keymap. The menu scrolls to keep the highlighted row
-  visible on short terminals.
+  new tab, Open in kitty, Open with…, Copy, Cut, Paste, Duplicate, Rename, Copy
+  path, Delete, New folder, New file, Refresh, Theme settings and Keyboard
+  shortcuts. Shortcut hints update with your keymap. The menu scrolls to keep
+  the highlighted row visible on short terminals.
 - **Inline editing and dialogs** — a location bar (`Ctrl+L`, supports `~`,
   absolute and relative paths), New folder / New file / Rename / Open with
   prompts with validation errors, and a red danger-styled delete confirmation.
@@ -159,6 +164,7 @@ Requires Rust 1.88+ (edition 2024).
 | `PgUp` / `PgDn` | Move by a page |
 | `Enter`, `l`, or `→` | Enter folder, or open file with default app |
 | `o` | Open selected file or folder with a chosen app or command |
+| `K` | Open selected/current folder in kitty |
 | `Backspace`, `h`, or `←` | Go to parent folder |
 | `Alt+←` / `Alt+→` | Back / forward in history |
 | `Alt+↑` / `Alt+Home` | Parent folder / home folder |
@@ -363,6 +369,8 @@ Implemented in this round alongside the requested features:
   half-block fallback, dimension metadata and readable decode errors.
 - New empty file (`N`) and **Open with…** (`o`) for both files and folders,
   with quote-aware command parsing and inline spawn errors.
+- **Open in kitty** (`K` and context-menu entries) to launch
+  `kitty --directory <folder>` for the selected or current folder.
 - Theme toolbar button, context-menu entries, and scrollable menu/settings
   overlays so short terminals stay usable.
 - Background reaping for launched applications so `fex` does not leave zombie
@@ -404,8 +412,9 @@ The test suite covers sorting and filtering, filter commit/cancel/clear,
 entering and leaving folders, history, multi-selection, tabs, copy/cut/paste and
 duplicate operations (recursive folders, symlinks, collision renaming,
 moving a folder into itself), New folder / New file / rename / delete flows,
-Open with command parsing, spawn error handling and prompt rendering, location
-bar errors, context menu actions, theme preview/apply/cancel and persistence
+Open with command parsing, spawn error handling and prompt rendering, Open in
+kitty command building/target selection and error handling, location bar
+errors, context menu actions, theme preview/apply/cancel and persistence
 parsing, per-theme folder-icon colours in list and preview rendering, keymap
 defaults/token round-trips/rebinding conflicts/swaps/resets and settings
 round-trips, shortcut capture and global-quit behaviour, dynamic help/footer/

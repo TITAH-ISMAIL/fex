@@ -116,6 +116,7 @@ pub enum DialogButton {
 pub enum MenuAction {
     Open,
     OpenInTab,
+    OpenInKitty,
     OpenWith,
     Copy,
     Cut,
@@ -498,6 +499,10 @@ impl App {
             Action::Rename => self.begin_rename(),
             Action::Delete => self.begin_delete(),
             Action::OpenWith => self.begin_open_with(),
+            Action::OpenInKitty => {
+                let folder = self.kitty_target();
+                self.open_in_kitty(&folder);
+            }
             Action::ThemeSettings => self.open_settings(),
             Action::KeySettings => self.open_settings_keys(),
             Action::SortCycle => self.cycle_sort(),
@@ -1472,6 +1477,34 @@ impl App {
         }
     }
 
+    /// The folder opened by the kitty action: the selected folder when there
+    /// is one, otherwise the current folder (for files or empty listings).
+    fn kitty_target(&self) -> PathBuf {
+        self.active()
+            .selected_entry()
+            .filter(|entry| entry.is_dir)
+            .map(|entry| entry.path.clone())
+            .unwrap_or_else(|| self.active().cwd.clone())
+    }
+
+    fn open_in_kitty(&mut self, folder: &Path) {
+        let label = item_label(folder);
+        if !folder.is_dir() {
+            self.set_status(
+                format!("Cannot open {label} in kitty: folder no longer exists"),
+                StatusKind::Error,
+            );
+            return;
+        }
+        match launch_in_kitty(folder) {
+            Ok(()) => self.set_status(format!("Opening {label} in kitty…"), StatusKind::Info),
+            Err(error) => self.set_status(
+                format!("Could not open {label} in kitty: {error}"),
+                StatusKind::Error,
+            ),
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Tabs
     // -----------------------------------------------------------------------
@@ -2361,6 +2394,11 @@ impl App {
                     "Open in new tab",
                     self.menu_hint(Action::OpenInNewTab),
                 ));
+                items.push(MenuItem::action(
+                    MenuAction::OpenInKitty,
+                    "Open in kitty",
+                    self.menu_hint(Action::OpenInKitty),
+                ));
             }
             items.push(MenuItem::action(
                 MenuAction::OpenWith,
@@ -2385,6 +2423,13 @@ impl App {
                 MenuAction::Duplicate,
                 "Duplicate",
                 self.menu_hint(Action::DuplicateFiles),
+            ));
+        }
+        if target.is_none() {
+            items.push(MenuItem::action(
+                MenuAction::OpenInKitty,
+                "Open folder in kitty",
+                self.menu_hint(Action::OpenInKitty),
             ));
         }
         items.push(MenuItem::action(
@@ -2511,6 +2556,10 @@ impl App {
                 if let Some(path) = target {
                     self.open_in_new_tab(path);
                 }
+            }
+            MenuAction::OpenInKitty => {
+                let folder = target.unwrap_or_else(|| self.cwd().to_path_buf());
+                self.open_in_kitty(&folder);
             }
             MenuAction::OpenWith => {
                 self.ensure_selected_path(target.as_deref());
@@ -3154,6 +3203,25 @@ fn launch_with_command(program: &str, args: &[String], path: &Path) -> io::Resul
         .spawn()?;
     // Reap the child in the background so GUI apps and test helpers do not
     // leave zombies behind.
+    let _ = std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// Build the command that opens `folder` in a fresh kitty terminal window.
+fn kitty_command(folder: &Path) -> Command {
+    let mut command = Command::new("kitty");
+    command.arg("--directory").arg(folder);
+    command
+}
+
+fn launch_in_kitty(folder: &Path) -> io::Result<()> {
+    let mut child = kitty_command(folder)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
     let _ = std::thread::spawn(move || {
         let _ = child.wait();
     });
@@ -3923,6 +3991,116 @@ tmpfs /tmp tmpfs rw 0 0
     }
 
     #[test]
+    fn kitty_command_builds_directory_invocation() {
+        let command = kitty_command(Path::new("/tmp/my folder"));
+        assert_eq!(command.get_program(), OsStr::new("kitty"));
+        let args: Vec<&OsStr> = command.get_args().collect();
+        assert_eq!(
+            args,
+            [OsStr::new("--directory"), OsStr::new("/tmp/my folder")]
+        );
+    }
+
+    #[test]
+    fn open_in_kitty_targets_selected_folder_and_falls_back_to_current() {
+        let dir = fixture();
+        let mut app = App::new(dir.0.clone()).unwrap();
+        // The first selection in the fixture is the Alpha folder.
+        assert_eq!(app.kitty_target(), dir.0.join("Alpha"));
+
+        // A selected file falls back to the current folder.
+        select_named(&mut app, "note.txt");
+        assert_eq!(app.kitty_target(), dir.0);
+
+        // Entering an empty folder falls back to that folder.
+        select_named(&mut app, "Alpha");
+        app.on_key(press(KeyCode::Enter));
+        assert_eq!(app.cwd(), dir.0.join("Alpha"));
+        assert_eq!(app.kitty_target(), dir.0.join("Alpha"));
+    }
+
+    #[test]
+    fn open_in_kitty_reports_missing_folder_without_spawning() {
+        let dir = fixture();
+        let mut app = App::new(dir.0.clone()).unwrap();
+        fs::remove_dir_all(dir.0.join("Alpha")).unwrap();
+
+        app.on_key(press(KeyCode::Char('K')));
+        assert_eq!(app.mode, Mode::Normal);
+        let status = app.status.as_ref().expect("kitty error status");
+        assert_eq!(status.kind, StatusKind::Error);
+        assert!(
+            status.text.contains("Cannot open Alpha in kitty"),
+            "{}",
+            status.text
+        );
+        assert!(status.text.contains("no longer exists"), "{}", status.text);
+    }
+
+    #[test]
+    fn context_menu_open_in_kitty_targets_folder_and_empty_background() {
+        let dir = fixture();
+        let mut app = App::new(dir.0.clone()).unwrap();
+
+        // Folder target: label, hint and action wiring.
+        app.on_key(press(KeyCode::Char('m')));
+        let menu = app.menu.as_ref().unwrap();
+        let item = menu
+            .items
+            .iter()
+            .find(|item| item.action == MenuAction::OpenInKitty)
+            .expect("folder kitty menu item");
+        assert_eq!(item.label, "Open in kitty");
+        assert_eq!(item.hint, "K");
+
+        // Executing it after the folder disappears reports the inline error
+        // instead of trying to spawn kitty.
+        fs::remove_dir_all(dir.0.join("Alpha")).unwrap();
+        let index = menu
+            .items
+            .iter()
+            .position(|item| item.action == MenuAction::OpenInKitty)
+            .unwrap();
+        app.menu.as_mut().unwrap().selected = index;
+        app.on_key(press(KeyCode::Enter));
+        assert_eq!(app.mode, Mode::Normal);
+        let status = app.status.as_ref().unwrap();
+        assert_eq!(status.kind, StatusKind::Error);
+        assert!(status.text.contains("Cannot open Alpha in kitty"));
+
+        // File target has no folder-specific kitty entry.
+        select_named(&mut app, "note.txt");
+        app.on_key(press(KeyCode::Char('m')));
+        assert!(
+            !app.menu
+                .as_ref()
+                .unwrap()
+                .items
+                .iter()
+                .any(|item| item.action == MenuAction::OpenInKitty)
+        );
+        app.on_key(press(KeyCode::Esc));
+
+        // Background/empty menu opens the current folder.
+        let empty = TestDir::new();
+        fs::create_dir(empty.0.join("Sub")).unwrap();
+        let mut empty_app = App::new(empty.0.clone()).unwrap();
+        empty_app.on_key(press(KeyCode::Enter));
+        assert_eq!(empty_app.cwd(), empty.0.join("Sub"));
+        empty_app.on_key(press(KeyCode::Char('m')));
+        let item = empty_app
+            .menu
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .find(|item| item.action == MenuAction::OpenInKitty)
+            .expect("background kitty menu item");
+        assert_eq!(item.label, "Open folder in kitty");
+        assert_eq!(item.hint, "K");
+    }
+
+    #[test]
     fn theme_settings_preview_apply_and_cancel() {
         let dir = fixture();
         let mut app = App::new(dir.0.clone()).unwrap();
@@ -3969,10 +4147,12 @@ tmpfs /tmp tmpfs rw 0 0
         let menu = app.menu.as_ref().unwrap();
         let labels: Vec<&str> = menu.items.iter().map(|item| item.label).collect();
         assert!(labels.contains(&"Open folder with…"));
+        assert!(labels.contains(&"Open in kitty"));
         assert!(labels.contains(&"New file…"));
         assert!(labels.contains(&"Theme settings…"));
         let actions: Vec<MenuAction> = menu.items.iter().map(|item| item.action).collect();
         for action in [
+            MenuAction::OpenInKitty,
             MenuAction::OpenWith,
             MenuAction::NewFile,
             MenuAction::Settings,
