@@ -111,8 +111,11 @@ open. Narrower terminals get an adapting layout with a full-width file list.
 - **Inline editing and dialogs** — a location bar (`Ctrl+L`, supports `~`,
   absolute and relative paths), New folder / New file / Rename / Open with
   prompts with validation errors, and a red danger-styled delete confirmation.
-- **Sorting** — click the Name, Size or Modified headings, or press `s` to cycle
-  fields and `S` to reverse direction. Folders always stay first.
+- **Sorting** — click the Name, Size or Modified headings, press `s` to cycle
+  fields (`Name`, `Size`, `Modified`, `Created`, `Accessed`, `Type`) and `S` to
+  reverse direction, or pick any field plus **Reverse sort order** from the
+  actions menu. Folders always stay first, and the chosen field and direction
+  persist in `settings.conf`.
 - **Inline previews** — metadata plus a numbered text/code preview for files
   (first 64 KiB and 300 lines), or a folder summary with a peek at its contents.
   Images (PNG, JPEG, GIF first frame, WebP, BMP, TIFF, ICO, PNM; also via

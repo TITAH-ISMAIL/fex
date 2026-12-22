@@ -3,7 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FileKind {
     Directory,
     Symlink,
@@ -52,6 +52,8 @@ pub struct Entry {
     pub kind: FileKind,
     pub size: u64,
     pub modified: Option<SystemTime>,
+    pub created: Option<SystemTime>,
+    pub accessed: Option<SystemTime>,
     extension: String,
 }
 
@@ -68,6 +70,8 @@ impl Entry {
         let is_dir = meta.is_dir();
         let size = if is_dir { 0 } else { meta.len() };
         let modified = meta.modified().ok();
+        let created = meta.created().ok();
+        let accessed = meta.accessed().ok();
         let extension = path
             .extension()
             .and_then(|ext| ext.to_str())
@@ -95,6 +99,8 @@ impl Entry {
             kind,
             size,
             modified,
+            created,
+            accessed,
             extension,
         })
     }
@@ -201,6 +207,67 @@ pub enum SortField {
     Name,
     Size,
     Modified,
+    Created,
+    Accessed,
+    Type,
+}
+
+impl SortField {
+    pub const ALL: &'static [SortField] = &[
+        SortField::Name,
+        SortField::Size,
+        SortField::Modified,
+        SortField::Created,
+        SortField::Accessed,
+        SortField::Type,
+    ];
+
+    /// Stable identifier used in `settings.conf`.
+    pub fn id(self) -> &'static str {
+        match self {
+            SortField::Name => "name",
+            SortField::Size => "size",
+            SortField::Modified => "modified",
+            SortField::Created => "created",
+            SortField::Accessed => "accessed",
+            SortField::Type => "type",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "name" => Some(SortField::Name),
+            "size" => Some(SortField::Size),
+            "modified" | "date" | "date-modified" => Some(SortField::Modified),
+            "created" | "date-created" | "birth" => Some(SortField::Created),
+            "accessed" | "date-accessed" => Some(SortField::Accessed),
+            "type" | "extension" | "kind" => Some(SortField::Type),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SortField::Name => "Name",
+            SortField::Size => "Size",
+            SortField::Modified => "Modified",
+            SortField::Created => "Created",
+            SortField::Accessed => "Accessed",
+            SortField::Type => "Type",
+        }
+    }
+
+    /// Next field in the order used by the cycle-sort command.
+    pub fn next(self) -> Self {
+        match self {
+            SortField::Name => SortField::Size,
+            SortField::Size => SortField::Modified,
+            SortField::Modified => SortField::Created,
+            SortField::Created => SortField::Accessed,
+            SortField::Accessed => SortField::Type,
+            SortField::Type => SortField::Name,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,6 +302,12 @@ pub fn sort_entries(entries: &mut [Entry], sort: Sort) {
             SortField::Name => compare_names(a, b),
             SortField::Size => a.size.cmp(&b.size),
             SortField::Modified => a.modified.cmp(&b.modified),
+            SortField::Created => a.created.cmp(&b.created),
+            SortField::Accessed => a.accessed.cmp(&b.accessed),
+            SortField::Type => a
+                .extension
+                .cmp(&b.extension)
+                .then_with(|| a.kind.cmp(&b.kind)),
         };
         let primary = if sort.descending {
             primary.reverse()

@@ -61,6 +61,7 @@ VIEW & THEMES:
     /                  Filter current folder
     .                  Toggle hidden files
     s / S              Cycle sort field / reverse sort
+                       (name, size, modified, created, accessed, type; m menu)
     t                  Theme settings (live preview, saved to config)
     Ctrl+K             Keyboard shortcut settings (remap every action)
     Ctrl+T / Ctrl+W    New tab / close tab
@@ -103,6 +104,7 @@ fn main() -> Result<()> {
     app.theme = settings.theme;
     app.settings_original = settings.theme;
     app.keymap = settings.keymap.clone();
+    app.set_sort(settings.sort);
 
     // Probe the terminal before entering raw/alternate mode or reading events.
     // A short timeout keeps startup snappy on terminals that do not answer;
@@ -182,6 +184,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App, settings: &mut Settings) -
             // merely happens to be on screen while shortcuts are being edited.
             settings.theme = app.settings_original;
             settings.keymap = app.keymap.clone();
+            settings.sort = app.sort;
             app.settings_dirty = false;
             if let Err(error) = settings.save() {
                 app.set_status(

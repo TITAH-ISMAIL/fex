@@ -131,6 +131,13 @@ pub enum MenuAction {
     Refresh,
     Settings,
     KeySettings,
+    SortByName,
+    SortBySize,
+    SortByModified,
+    SortByCreated,
+    SortByAccessed,
+    SortByType,
+    SortReverse,
 }
 
 #[derive(Debug, Clone)]
@@ -1658,6 +1665,11 @@ impl App {
         self.load_dir(&path, select_name, clear_filter)
     }
 
+    pub fn set_sort(&mut self, sort: Sort) {
+        self.sort = sort;
+        self.apply_sort();
+    }
+
     fn apply_sort(&mut self) {
         let show_hidden = self.show_hidden;
         let sort = self.sort;
@@ -1677,24 +1689,22 @@ impl App {
         }
         self.apply_sort();
         self.set_sort_status();
+        self.settings_dirty = true;
     }
 
     fn cycle_sort(&mut self) {
-        let next = match self.sort.field {
-            SortField::Name => SortField::Size,
-            SortField::Size => SortField::Modified,
-            SortField::Modified => SortField::Name,
-        };
-        self.sort.field = next;
+        self.sort.field = self.sort.field.next();
         self.sort.descending = false;
         self.apply_sort();
         self.set_sort_status();
+        self.settings_dirty = true;
     }
 
     fn toggle_sort_direction(&mut self) {
         self.sort.descending = !self.sort.descending;
         self.apply_sort();
         self.set_sort_status();
+        self.settings_dirty = true;
     }
 
     fn set_sort_status(&mut self) {
@@ -2379,6 +2389,20 @@ impl App {
         self.keymap.primary_short(action).unwrap_or_default()
     }
 
+    fn sort_menu_item(
+        &self,
+        action: MenuAction,
+        label: &'static str,
+        field: SortField,
+    ) -> MenuItem {
+        let hint = if self.sort.field == field {
+            if self.sort.descending { "↓" } else { "↑" }.to_string()
+        } else {
+            String::new()
+        };
+        MenuItem::action(action, label, hint)
+    }
+
     fn open_menu_at(&mut self, anchor: (u16, u16), target: Option<PathBuf>) {
         let is_dir = target.as_ref().is_some_and(|path| path.is_dir());
         let mut items = Vec::new();
@@ -2470,6 +2494,31 @@ impl App {
             "Refresh",
             self.menu_hint(Action::Refresh),
         ));
+        items.push(MenuItem::separator());
+        items.push(self.sort_menu_item(MenuAction::SortByName, "Sort by name", SortField::Name));
+        items.push(self.sort_menu_item(MenuAction::SortBySize, "Sort by size", SortField::Size));
+        items.push(self.sort_menu_item(
+            MenuAction::SortByModified,
+            "Sort by date modified",
+            SortField::Modified,
+        ));
+        items.push(self.sort_menu_item(
+            MenuAction::SortByCreated,
+            "Sort by date created",
+            SortField::Created,
+        ));
+        items.push(self.sort_menu_item(
+            MenuAction::SortByAccessed,
+            "Sort by date accessed",
+            SortField::Accessed,
+        ));
+        items.push(self.sort_menu_item(MenuAction::SortByType, "Sort by type", SortField::Type));
+        items.push(MenuItem::action(
+            MenuAction::SortReverse,
+            "Reverse sort order",
+            self.menu_hint(Action::SortReverse),
+        ));
+        items.push(MenuItem::separator());
         items.push(MenuItem::action(
             MenuAction::Settings,
             "Theme settings…",
@@ -2595,6 +2644,13 @@ impl App {
             MenuAction::Refresh => self.refresh(),
             MenuAction::Settings => self.open_settings(),
             MenuAction::KeySettings => self.open_settings_keys(),
+            MenuAction::SortByName => self.toggle_sort(SortField::Name),
+            MenuAction::SortBySize => self.toggle_sort(SortField::Size),
+            MenuAction::SortByModified => self.toggle_sort(SortField::Modified),
+            MenuAction::SortByCreated => self.toggle_sort(SortField::Created),
+            MenuAction::SortByAccessed => self.toggle_sort(SortField::Accessed),
+            MenuAction::SortByType => self.toggle_sort(SortField::Type),
+            MenuAction::SortReverse => self.toggle_sort_direction(),
             MenuAction::Separator => {}
         }
     }
@@ -2813,11 +2869,7 @@ fn folder_label(path: &Path) -> String {
 }
 
 fn sort_field_label(field: SortField) -> &'static str {
-    match field {
-        SortField::Name => "Name",
-        SortField::Size => "Size",
-        SortField::Modified => "Modified",
-    }
+    field.label()
 }
 
 fn validate_name(name: &str) -> Result<(), String> {
@@ -3435,6 +3487,86 @@ mod tests {
         assert_eq!(app.sort.field, SortField::Name);
         assert!(!app.sort.descending);
         assert_eq!(visible_names(&app), ["a.txt", "b.txt", "c.txt"]);
+    }
+
+    #[test]
+    fn sorts_by_creation_access_and_type_fields() {
+        assert_eq!(SortField::Name.next(), SortField::Size);
+        assert_eq!(SortField::Size.next(), SortField::Modified);
+        assert_eq!(SortField::Modified.next(), SortField::Created);
+        assert_eq!(SortField::Created.next(), SortField::Accessed);
+        assert_eq!(SortField::Accessed.next(), SortField::Type);
+        assert_eq!(SortField::Type.next(), SortField::Name);
+        for field in SortField::ALL {
+            assert_eq!(SortField::from_id(field.id()), Some(*field));
+        }
+        assert_eq!(SortField::from_id("date"), Some(SortField::Modified));
+        assert_eq!(SortField::from_id("extension"), Some(SortField::Type));
+
+        let dir = TestDir::new();
+        fs::write(dir.0.join("b.rs"), "1").unwrap();
+        fs::write(dir.0.join("a.txt"), "12345").unwrap();
+        fs::write(dir.0.join("c.txt"), "123").unwrap();
+        fs::write(dir.0.join("z.zzz"), "12").unwrap();
+        let mut app = App::new(dir.0.clone()).unwrap();
+
+        app.toggle_sort(SortField::Type);
+        assert_eq!(visible_names(&app), ["b.rs", "a.txt", "c.txt", "z.zzz"]);
+        app.toggle_sort(SortField::Type);
+        assert!(app.sort.descending);
+        assert_eq!(visible_names(&app), ["z.zzz", "a.txt", "c.txt", "b.rs"]);
+
+        app.on_key(press(KeyCode::Char('s')));
+        assert_eq!(app.sort.field, SortField::Name);
+        assert!(!app.sort.descending);
+        for expected in [
+            SortField::Size,
+            SortField::Modified,
+            SortField::Created,
+            SortField::Accessed,
+            SortField::Type,
+            SortField::Name,
+        ] {
+            app.on_key(press(KeyCode::Char('s')));
+            assert_eq!(app.sort.field, expected);
+        }
+        assert!(app.settings_dirty);
+    }
+
+    #[test]
+    fn context_menu_offers_sort_fields_and_applies_them() {
+        let dir = fixture();
+        let mut app = App::new(dir.0.clone()).unwrap();
+        app.on_key(press(KeyCode::Char('m')));
+        let actions: Vec<MenuAction> = app
+            .menu
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .map(|item| item.action)
+            .collect();
+        for action in [
+            MenuAction::SortByName,
+            MenuAction::SortBySize,
+            MenuAction::SortByModified,
+            MenuAction::SortByCreated,
+            MenuAction::SortByAccessed,
+            MenuAction::SortByType,
+            MenuAction::SortReverse,
+        ] {
+            assert!(actions.contains(&action), "menu should offer {action:?}");
+        }
+
+        let index = actions
+            .iter()
+            .position(|action| *action == MenuAction::SortByModified)
+            .unwrap();
+        app.menu.as_mut().unwrap().selected = index;
+        app.on_key(press(KeyCode::Enter));
+        assert_eq!(app.sort.field, SortField::Modified);
+        assert!(!app.sort.descending);
+        assert!(app.settings_dirty);
     }
 
     #[cfg(target_os = "linux")]

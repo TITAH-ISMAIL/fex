@@ -3,6 +3,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
+use crate::entry::{Sort, SortField};
 use crate::keymap::{Action, KeyChord, Keymap};
 use crate::theme::Theme;
 
@@ -11,6 +12,7 @@ use crate::theme::Theme;
 pub struct Settings {
     pub theme: Theme,
     pub keymap: Keymap,
+    pub sort: Sort,
 }
 
 impl Settings {
@@ -63,6 +65,16 @@ impl Settings {
                 if let Some(theme) = Theme::from_id(value) {
                     method.theme = theme;
                 }
+            } else if key.eq_ignore_ascii_case("sort") {
+                if let Some(field) = SortField::from_id(value) {
+                    method.sort.field = field;
+                }
+            } else if key.eq_ignore_ascii_case("sort-dir") {
+                match value.to_ascii_lowercase().as_str() {
+                    "asc" | "ascending" => method.sort.descending = false,
+                    "desc" | "descending" => method.sort.descending = true,
+                    _ => {}
+                }
             } else if let Some(action_id) = key.strip_prefix("key.")
                 && let Some(action) = Action::from_id(action_id)
             {
@@ -85,13 +97,20 @@ impl Settings {
 
     fn serialize(&self) -> String {
         let mut text = format!(
-            "# fex settings\n# theme: {}\ntheme={}\n# key.<action>=<key>[,<key>...] — only remapped actions are stored\n",
+            "# fex settings\n# theme: {}\n# sort: {}\ntheme={}\nsort={}\nsort-dir={}\n# key.<action>=<key>[,<key>...] — only remapped actions are stored\n",
             Theme::ALL
                 .iter()
                 .map(|theme| theme.id())
                 .collect::<Vec<_>>()
                 .join(", "),
-            self.theme.id()
+            SortField::ALL
+                .iter()
+                .map(|field| field.id())
+                .collect::<Vec<_>>()
+                .join(", "),
+            self.theme.id(),
+            self.sort.field.id(),
+            if self.sort.descending { "desc" } else { "asc" }
         );
         for line in self.keymap.config_lines() {
             text.push_str(&line);
@@ -174,10 +193,38 @@ mod tests {
         let settings = Settings {
             theme: Theme::Dracula,
             keymap,
+            sort: Sort::default(),
         };
         let text = settings.serialize();
         assert!(text.contains("key.help=ctrl+h"));
         assert!(text.contains("key.quit=alt+q"));
+        assert_eq!(Settings::parse(&text), settings);
+    }
+
+    #[test]
+    fn parses_and_serializes_sort_preferences() {
+        let parsed = Settings::parse("sort=created\nsort-dir=desc\n");
+        assert_eq!(parsed.sort.field, SortField::Created);
+        assert!(parsed.sort.descending);
+
+        let parsed = Settings::parse("sort=date\nsort-dir=asc\n");
+        assert_eq!(parsed.sort.field, SortField::Modified);
+        assert!(!parsed.sort.descending);
+
+        let ignored = Settings::parse("sort=bogus\nsort-dir=sideways\n");
+        assert_eq!(ignored.sort, Sort::default());
+
+        let settings = Settings {
+            theme: Theme::Nord,
+            keymap: Keymap::default(),
+            sort: Sort {
+                field: SortField::Type,
+                descending: true,
+            },
+        };
+        let text = settings.serialize();
+        assert!(text.contains("sort=type"));
+        assert!(text.contains("sort-dir=desc"));
         assert_eq!(Settings::parse(&text), settings);
     }
 
