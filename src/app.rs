@@ -16,7 +16,9 @@ use ratatui::layout::Rect;
 use ratatui::widgets::TableState;
 use ratatui_image::picker::Picker;
 
-use crate::entry::{Entry, Sort, SortField, read_entries, sort_entries};
+use crate::entry::{
+    Entry, SearchResult, Sort, SortField, read_entries, search_entries, sort_entries,
+};
 use crate::format::display_path;
 use crate::keymap::{Action, KeyChord, Keymap};
 use crate::preview::{Preview, build_preview};
@@ -28,6 +30,7 @@ const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(450);
 pub enum Mode {
     Normal,
     Filter,
+    Search,
     Help,
     Location,
     Prompt(PromptKind),
@@ -188,6 +191,10 @@ pub struct Hits {
     pub settings_rows: Vec<(Rect, usize)>,
     pub settings_tabs: Vec<(Rect, SettingsSection)>,
     pub key_rows: Vec<(Rect, Action)>,
+    pub search_field: Option<Rect>,
+    pub address_bar: Rect,
+    pub search_rows: Vec<(Rect, usize)>,
+    pub search_area: Rect,
     pub list_area: Rect,
     pub preview_area: Rect,
     pub sidebar_area: Rect,
@@ -335,6 +342,10 @@ pub struct App {
     /// Terminal graphics protocol selected at startup (or halfblocks in tests).
     pub picker: Picker,
     pub menu: Option<MenuState>,
+    pub search_query: String,
+    pub search_results: Vec<SearchResult>,
+    pub search_selected: usize,
+    pub search_truncated: bool,
     pub hits: Hits,
     pub should_quit: bool,
     filter_backup: String,
@@ -386,6 +397,10 @@ impl App {
             file_clipboard: None,
             picker: Picker::halfblocks(),
             menu: None,
+            search_query: String::new(),
+            search_results: Vec::new(),
+            search_selected: 0,
+            search_truncated: false,
             hits: Hits::default(),
             should_quit: false,
             filter_backup: String::new(),
@@ -429,6 +444,7 @@ impl App {
         match self.mode {
             Mode::Normal => self.on_normal_key(key),
             Mode::Filter => self.on_filter_key(key),
+            Mode::Search => self.on_search_key(key),
             Mode::Help => self.on_help_key(key),
             Mode::Location => self.on_location_key(key),
             Mode::Prompt(kind) => self.on_prompt_key(kind, key),
@@ -473,6 +489,7 @@ impl App {
                 self.status = None;
             }
             Action::Filter => self.begin_filter(),
+            Action::GlobalSearch => self.begin_search(),
             Action::ToggleHidden => self.toggle_hidden(),
             Action::Refresh => self.refresh(),
             Action::MoveDown => self.move_selection(1),
@@ -570,6 +587,50 @@ impl App {
                 self.active_mut().filter.push(ch);
                 self.status = None;
                 self.reapply_filter();
+            }
+            _ => {}
+        }
+    }
+
+    fn on_search_key(&mut self, key: KeyEvent) {
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            if matches!(key.code, KeyCode::Char('u') | KeyCode::Char('U')) {
+                self.search_query.clear();
+                self.search_results.clear();
+                self.search_selected = 0;
+                self.search_truncated = false;
+                self.status = None;
+            }
+            return;
+        }
+        if key.modifiers.contains(KeyModifiers::ALT) {
+            return;
+        }
+        match key.code {
+            KeyCode::Esc => self.cancel_search(),
+            KeyCode::Enter => self.open_search_selected(),
+            KeyCode::Up => self.move_search_selection(-1),
+            KeyCode::Down => self.move_search_selection(1),
+            KeyCode::PageUp => self.move_search_selection(-10),
+            KeyCode::PageDown => self.move_search_selection(10),
+            KeyCode::Home => {
+                if !self.search_results.is_empty() {
+                    self.search_selected = 0;
+                }
+            }
+            KeyCode::End => {
+                if !self.search_results.is_empty() {
+                    self.search_selected = self.search_results.len() - 1;
+                }
+            }
+            KeyCode::Backspace => {
+                if self.search_query.pop().is_some() {
+                    self.run_search();
+                }
+            }
+            KeyCode::Char(ch) => {
+                self.search_query.push(ch);
+                self.run_search();
             }
             _ => {}
         }
@@ -996,7 +1057,30 @@ impl App {
                 }
             }
             Mode::Settings => self.on_settings_mouse(mouse),
+            Mode::Search => self.on_search_mouse(mouse),
             Mode::Filter | Mode::Location => {}
+        }
+    }
+
+    fn on_search_mouse(&mut self, mouse: MouseEvent) {
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                if let Some(index) = self
+                    .hits
+                    .search_rows
+                    .iter()
+                    .find(|(rect, _)| rect_contains(*rect, mouse.column, mouse.row))
+                    .map(|(_, index)| *index)
+                {
+                    if index < self.search_results.len() {
+                        self.search_selected = index;
+                        self.open_search_selected();
+                    }
+                }
+            }
+            MouseEventKind::ScrollDown => self.move_search_selection(3),
+            MouseEventKind::ScrollUp => self.move_search_selection(-3),
+            _ => {}
         }
     }
 
@@ -1090,6 +1174,18 @@ impl App {
             if path != self.active().cwd {
                 self.navigate_report(path);
             }
+            return;
+        }
+        if self
+            .hits
+            .search_field
+            .is_some_and(|rect| rect_contains(rect, column, row))
+        {
+            self.begin_search();
+            return;
+        }
+        if rect_contains(self.hits.address_bar, column, row) {
+            self.begin_location();
             return;
         }
         if let Some(&(_, field)) = self
@@ -1278,6 +1374,82 @@ impl App {
         self.filter_backup = self.active().filter.clone();
         self.mode = Mode::Filter;
         self.status = None;
+    }
+
+    fn begin_search(&mut self) {
+        self.mode = Mode::Search;
+        self.menu = None;
+        self.status = None;
+        self.dialog_error = None;
+        self.filter_backup.clear();
+        self.search_query.clear();
+        self.search_results.clear();
+        self.search_selected = 0;
+        self.search_truncated = false;
+    }
+
+    fn cancel_search(&mut self) {
+        self.mode = Mode::Normal;
+        self.search_query.clear();
+        self.search_results.clear();
+        self.search_selected = 0;
+        self.search_truncated = false;
+        self.status = None;
+    }
+
+    fn run_search(&mut self) {
+        let query = self.search_query.trim().to_string();
+        if query.is_empty() {
+            self.search_results.clear();
+            self.search_selected = 0;
+            self.search_truncated = false;
+            return;
+        }
+        let root = self.active().cwd.clone();
+        let show_hidden = self.show_hidden;
+        let (results, truncated) = search_entries(&root, &query, show_hidden, 300);
+        self.search_results = results;
+        self.search_selected = self
+            .search_selected
+            .min(self.search_results.len().saturating_sub(1));
+        self.search_truncated = truncated;
+    }
+
+    fn move_search_selection(&mut self, delta: isize) {
+        if self.search_results.is_empty() {
+            return;
+        }
+        let last = self.search_results.len() - 1;
+        let next = (self.search_selected as isize + delta).clamp(0, last as isize) as usize;
+        self.search_selected = next;
+    }
+
+    fn open_search_selected(&mut self) {
+        let Some(hit) = self.search_results.get(self.search_selected).cloned() else {
+            return;
+        };
+        let entry = hit.entry;
+        self.cancel_search();
+        if entry.is_dir {
+            if let Err(error) = self.navigate_to(entry.path.clone()) {
+                self.set_status(
+                    format!("Cannot open {}: {error}", entry.name),
+                    StatusKind::Error,
+                );
+            }
+        } else {
+            let parent = entry
+                .path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.cwd().to_path_buf());
+            if let Err(error) = self.navigate_to_select(parent, Some(&entry.name)) {
+                self.set_status(
+                    format!("Cannot open {}: {error}", entry.name),
+                    StatusKind::Error,
+                );
+            }
+        }
     }
 
     fn clear_filter(&mut self) {
@@ -3836,6 +4008,36 @@ tmpfs /tmp tmpfs rw 0 0
         ] {
             assert!(actions.contains(&action), "menu should offer {action:?}");
         }
+    }
+
+    #[test]
+    fn global_search_finds_nested_entries_and_jumps_to_them() {
+        let dir = fixture();
+        fs::create_dir_all(dir.0.join("Alpha/deep")).unwrap();
+        fs::write(dir.0.join("Alpha/deep/target-file.txt"), "found\n").unwrap();
+        let mut app = App::new(dir.0.clone()).unwrap();
+
+        app.on_key(press_mod(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        assert_eq!(app.mode, Mode::Search);
+        type_text(&mut app, "target");
+        assert_eq!(app.search_results.len(), 1);
+        assert_eq!(app.search_results[0].relative, "Alpha/deep/target-file.txt");
+
+        app.on_key(press(KeyCode::Down));
+        app.on_key(press(KeyCode::Enter));
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(app.search_query.is_empty());
+        assert_eq!(app.cwd(), dir.0.join("Alpha/deep"));
+        assert_eq!(app.selected_entry().unwrap().name, "target-file.txt");
+
+        // Esc closes search without changing the folder.
+        app.on_key(press_mod(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        type_text(&mut app, "nothing-matches-this");
+        assert!(app.search_results.is_empty());
+        let cwd = app.cwd().to_path_buf();
+        app.on_key(press(KeyCode::Esc));
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.cwd(), cwd);
     }
 
     #[test]

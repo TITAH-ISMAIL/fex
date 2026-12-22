@@ -59,6 +59,7 @@ FILES & SELECTION:
 
 VIEW & THEMES:
     /                  Filter current folder
+    Ctrl+F             Global search (all subfolders of current folder)
     .                  Toggle hidden files
     s / S              Cycle sort field / reverse sort
                        (name, size, modified, created, accessed, type; m menu)
@@ -86,6 +87,8 @@ CONFIG:
 
 MOUSE:
     Click              Select items, press toolbar, breadcrumb and place buttons
+    Click path / bar   Edit the current path in the location field
+    Click Search field Open global search (or press Ctrl+F)
     Double-click       Open folder or file
     Right-click        Context menu
     Middle-click       Open folder in a new tab

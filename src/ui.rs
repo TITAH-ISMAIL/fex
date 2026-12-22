@@ -87,6 +87,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     match app.mode {
         Mode::Help => render_help(frame, area, &app.keymap),
         Mode::Menu => render_menu(frame, app, area),
+        Mode::Search => render_search_results(frame, app, area),
         Mode::Prompt(kind) => render_prompt(frame, app, kind, area),
         Mode::Confirm(_) => render_confirm(frame, app, area),
         Mode::Settings => render_settings(frame, app, area),
@@ -330,6 +331,45 @@ fn render_address_bar(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
 
+    if app.mode == Mode::Search {
+        let query = app.search_query.clone();
+        let prefix = "\u{f002} ";
+        let prefix_width = UnicodeWidthStr::width(prefix);
+        let budget = (area.width as usize).saturating_sub(2 + prefix_width + 1);
+        let (shown, query_style) = if query.is_empty() {
+            (
+                truncate_right("Search all subfolders…", budget.max(1)),
+                Style::default().fg(colors().muted),
+            )
+        } else {
+            (
+                truncate_left(&query, budget.max(1)),
+                Style::default().fg(colors().text),
+            )
+        };
+        let line = Line::from(vec![
+            Span::raw(" "),
+            Span::styled(
+                prefix,
+                Style::default()
+                    .fg(colors().accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(shown, query_style),
+            Span::styled(
+                " ",
+                Style::default()
+                    .fg(colors().address_bg)
+                    .bg(colors().accent_soft),
+            ),
+        ]);
+        frame.render_widget(
+            Paragraph::new(line).style(Style::default().bg(colors().address_bg)),
+            area,
+        );
+        return;
+    }
+
     let segments = breadcrumb_segments(app.cwd(), app.home.as_deref());
     if segments.is_empty() || area.width < 6 {
         return;
@@ -339,7 +379,21 @@ fn render_address_bar(frame: &mut Frame, app: &mut App, area: Rect) {
 
     const SEP_WIDTH: usize = 3;
     const CRUMB_SEPARATOR: &str = " \u{f105} ";
-    let available = area.width.saturating_sub(2) as usize;
+    let search_label = if area.width >= 46 {
+        " \u{f002} Search "
+    } else {
+        " \u{f002} "
+    };
+    let search_width = UnicodeWidthStr::width(search_label) as u16;
+    let search_rect = Rect::new(
+        area.right().saturating_sub(search_width),
+        area.y,
+        search_width,
+        1,
+    );
+    app.hits.address_bar = area;
+    app.hits.search_field = Some(search_rect);
+    let available = area.width.saturating_sub(2 + search_width + 1) as usize;
     let chip_width = |label: &str| UnicodeWidthStr::width(label) + 2;
     let suffix_width = |from: usize, ellipsis: bool| -> usize {
         let chips: usize = labels[from..].iter().map(|label| chip_width(label)).sum();
@@ -411,7 +465,9 @@ fn render_address_bar(frame: &mut Frame, app: &mut App, area: Rect) {
                 )),
                 rect,
             );
-            if let Some((_, path)) = segments.get(index) {
+            if let Some((_, path)) = segments.get(index)
+                && !is_current
+            {
                 hits.breadcrumbs.push((rect, path.clone()));
             }
             x += width;
@@ -429,10 +485,15 @@ fn render_address_bar(frame: &mut Frame, app: &mut App, area: Rect) {
             .style(Style::default().bg(colors().accent_soft)),
             rect,
         );
-        if let Some((_, path)) = segments.last() {
-            hits.breadcrumbs.push((rect, path.clone()));
-        }
     }
+
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            search_label,
+            Style::default().fg(colors().text_soft).bg(colors().chip_bg),
+        ))),
+        search_rect,
+    );
 }
 
 fn breadcrumb_segments(path: &Path, home: Option<&Path>) -> Vec<(String, PathBuf)> {
@@ -1214,6 +1275,15 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
             render_filter_input(frame, &tab.filter, top_area);
             render_filter_help(frame, tab.visible.len(), bottom_area);
         }
+        Mode::Search => {
+            render_search_help(
+                frame,
+                app.search_results.len(),
+                app.search_truncated,
+                top_area,
+            );
+            render_status(frame, app, bottom_area);
+        }
         Mode::Location => {
             let full: &[(&str, &str)] = &[
                 ("Enter", "go"),
@@ -1512,6 +1582,169 @@ fn render_filter_help(frame: &mut Frame, count: usize, area: Rect) {
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
+fn render_search_help(frame: &mut Frame, count: usize, truncated: bool, area: Rect) {
+    let key_style = Style::default()
+        .fg(colors().accent)
+        .add_modifier(Modifier::BOLD);
+    let text_style = Style::default().fg(colors().muted);
+    let noun = if count == 1 { "match" } else { "matches" };
+    let plus = if truncated { "+" } else { "" };
+    let sep = if area.width < 52 { "  " } else { "   " };
+
+    let mut spans = vec![
+        Span::raw(" "),
+        Span::styled("Enter", key_style),
+        Span::styled(" open", text_style),
+        Span::raw(sep),
+        Span::styled("Esc", key_style),
+        Span::styled(" close", text_style),
+    ];
+    if area.width >= 58 {
+        spans.push(Span::raw(sep));
+        spans.push(Span::styled("Ctrl+U", key_style));
+        spans.push(Span::styled(" clear", text_style));
+    }
+    spans.push(Span::raw(sep));
+    spans.push(Span::styled(
+        format!("{count}{plus} {noun}"),
+        Style::default().fg(colors().accent),
+    ));
+
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn render_search_results(frame: &mut Frame, app: &mut App, area: Rect) {
+    let query = app.search_query.trim().to_string();
+    let results = app.search_results.clone();
+    let selected = app.search_selected.min(results.len().saturating_sub(1));
+    let truncated = app.search_truncated;
+
+    let width = 82u16.min(area.width.saturating_sub(4)).max(30);
+    let rows = if query.is_empty() {
+        1
+    } else if results.is_empty() {
+        2
+    } else {
+        results.len().min(12) as u16
+    };
+    let height = (rows + 2).min(area.height);
+    if width < 24 || height < 3 || area.height < 7 {
+        return;
+    }
+    let popup = centered_fixed(area, width, height);
+
+    frame.render_widget(Clear, popup);
+    let title = if query.is_empty() {
+        " Global search ".to_string()
+    } else if truncated {
+        format!(" Global search · {}+ matches ", results.len())
+    } else {
+        format!(" Global search · {} matches ", results.len())
+    };
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(colors().accent))
+        .style(Style::default().bg(colors().popup_bg))
+        .title(Line::from(Span::styled(
+            title,
+            Style::default()
+                .fg(colors().accent)
+                .add_modifier(Modifier::BOLD),
+        )));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    app.hits.search_area = popup;
+
+    if inner.width < 6 || inner.height == 0 {
+        return;
+    }
+
+    if query.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!(" Type to search all subfolders of {}", app.cwd().display()),
+                Style::default().fg(colors().muted),
+            ))),
+            inner,
+        );
+        return;
+    }
+
+    if results.is_empty() {
+        let text = format!(" No matches for “{query}” in subfolders");
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                truncate_right(&text, inner.width as usize),
+                Style::default().fg(colors().muted),
+            ))),
+            inner,
+        );
+        return;
+    }
+
+    let visible_rows = inner.height as usize;
+    let offset = if selected >= visible_rows {
+        selected + 1 - visible_rows
+    } else {
+        0
+    };
+    let hits = &mut app.hits;
+    for (row_index, result) in results.iter().enumerate().skip(offset).take(visible_rows) {
+        let row_y = inner.y + (row_index - offset) as u16;
+        let row_rect = Rect::new(inner.x, row_y, inner.width, 1);
+        let is_selected = row_index == selected;
+        let marker = if is_selected { "\u{f105} " } else { "  " };
+        let name_style = if is_selected {
+            Style::default()
+                .fg(colors().select_fg)
+                .add_modifier(Modifier::BOLD)
+        } else if result.entry.is_dir {
+            Style::default()
+                .fg(colors().text)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(colors().text)
+        };
+        let dir_hint = if result.entry.is_dir { "/" } else { "" };
+        let relative = format!("{}{}", result.relative, dir_hint);
+        let label_budget = inner
+            .width
+            .saturating_sub(2 + 2 + 1)
+            .saturating_sub(UnicodeWidthStr::width(relative.as_str()) as u16)
+            .max(8);
+        let name = truncate_right(&result.entry.name, label_budget as usize);
+        let used = 4 + UnicodeWidthStr::width(name.as_str());
+        let gap =
+            (inner.width as usize).saturating_sub(used + UnicodeWidthStr::width(relative.as_str()));
+        let line = Line::from(vec![
+            Span::styled(
+                marker,
+                Style::default()
+                    .fg(colors().accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(result.entry.kind.icon(), kind_style(result.entry.kind)),
+            Span::styled(name, name_style),
+            Span::raw(" ".repeat(gap)),
+            Span::styled(
+                relative,
+                Style::default().fg(if is_selected {
+                    colors().text_soft
+                } else {
+                    colors().muted
+                }),
+            ),
+        ]);
+        let row_style = if is_selected {
+            Style::default().bg(colors().select_bg)
+        } else {
+            Style::default().bg(colors().popup_bg)
+        };
+        frame.render_widget(Paragraph::new(line).style(row_style), row_rect);
+        hits.search_rows.push((row_rect, row_index));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Overlays: help, menu, dialogs, fallbacks
 // ---------------------------------------------------------------------------
@@ -1718,8 +1951,13 @@ fn render_help(frame: &mut Frame, area: Rect, keymap: &Keymap) {
     );
     push_help_line(
         &mut lines,
-        &help_chords(keymap, Action::Filter, CHORD_SEP),
-        "Filter current folder",
+        &help_group(
+            keymap,
+            &[Action::Filter, Action::GlobalSearch],
+            CHORD_SEP,
+            ACTION_SEP,
+        ),
+        "Filter folder / search subfolders",
     );
     push_help_line(
         &mut lines,
@@ -2784,6 +3022,42 @@ mod tests {
         app.mode = Mode::Help;
         draw(&mut app, 100, 28);
         draw(&mut app, 44, 12);
+    }
+
+    #[test]
+    fn path_click_edits_location_and_search_field_finds_nested_files() {
+        let dir = TestDir::new();
+        fs::create_dir_all(dir.0.join("docs/deep")).unwrap();
+        fs::write(dir.0.join("docs/deep/needle-file.txt"), "found\n").unwrap();
+        let mut app = App::new(dir.0.clone()).unwrap();
+        draw(&mut app, 120, 32);
+
+        // Clicking the current path (or blank address bar space) edits it.
+        let address = app.hits.address_bar;
+        let search = app.hits.search_field.expect("search field hit box");
+        app.on_mouse(left_click(search.x.saturating_sub(2), address.y));
+        assert_eq!(app.mode, Mode::Location);
+        assert!(app.input.contains("fex-ui-") || app.input.contains("~"));
+        app.on_key(press(KeyCode::Esc));
+        assert_eq!(app.mode, Mode::Normal);
+
+        draw(&mut app, 120, 32);
+        let search = app.hits.search_field.expect("search field hit box");
+        app.on_mouse(left_click(search.x + 1, search.y));
+        assert_eq!(app.mode, Mode::Search);
+        for ch in "needle".chars() {
+            app.on_key(press(KeyCode::Char(ch)));
+        }
+        let text = draw_text(&mut app, 120, 32);
+        assert!(text.contains("Global search"));
+        assert!(text.contains("needle-file.txt"));
+        assert!(text.contains("docs/deep/needle-file.txt"));
+
+        let row = app.hits.search_rows.first().expect("search result row").0;
+        app.on_mouse(left_click(row.x + 1, row.y));
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.cwd(), dir.0.join("docs/deep"));
+        assert_eq!(app.selected_entry().unwrap().name, "needle-file.txt");
     }
 
     #[test]

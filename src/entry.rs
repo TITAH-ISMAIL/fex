@@ -326,6 +326,93 @@ fn compare_names(a: &Entry, b: &Entry) -> std::cmp::Ordering {
         .then_with(|| a.name.cmp(&b.name))
 }
 
+/// One recursive search hit: the entry plus its path relative to the search root.
+#[derive(Debug, Clone)]
+pub struct SearchResult {
+    pub entry: Entry,
+    pub relative: String,
+}
+
+/// Recursively search `root` for entry names containing `query`
+/// (case-insensitive). Hidden entries are skipped unless `show_hidden`, and
+/// symlinked folders are not followed. Returns hits and whether the result or
+/// scan limit was reached.
+pub fn search_entries(
+    root: &Path,
+    query: &str,
+    show_hidden: bool,
+    limit: usize,
+) -> (Vec<SearchResult>, bool) {
+    let needle = query.trim().to_lowercase();
+    let mut results = Vec::new();
+    if needle.is_empty() || limit == 0 {
+        return (results, false);
+    }
+
+    const MAX_VISITED: usize = 30_000;
+    let mut visited = 0usize;
+    let mut truncated = false;
+    let mut stack: Vec<(PathBuf, String)> = vec![(root.to_path_buf(), String::new())];
+
+    while let Some((dir, prefix)) = stack.pop() {
+        if truncated {
+            break;
+        }
+        let Ok(read) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut items: Vec<_> = read.filter_map(Result::ok).collect();
+        items.sort_by(|a, b| {
+            let a_name = a.file_name().to_string_lossy().to_lowercase();
+            let b_name = b.file_name().to_string_lossy().to_lowercase();
+            a_name
+                .cmp(&b_name)
+                .then_with(|| a.file_name().cmp(&b.file_name()))
+        });
+
+        let mut subdirs: Vec<(PathBuf, String)> = Vec::new();
+        for item in items {
+            visited += 1;
+            if visited > MAX_VISITED {
+                truncated = true;
+                break;
+            }
+            let name = item.file_name().to_string_lossy().into_owned();
+            if !show_hidden && name.starts_with('.') {
+                continue;
+            }
+            let path = item.path();
+            let Some(entry) = Entry::load(path.clone(), name.clone()) else {
+                continue;
+            };
+            let relative = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let is_searchable_dir = entry.is_dir && !entry.is_symlink;
+            if entry.name.to_lowercase().contains(&needle) {
+                results.push(SearchResult {
+                    entry,
+                    relative: relative.clone(),
+                });
+                if results.len() >= limit {
+                    truncated = true;
+                    break;
+                }
+            }
+            if is_searchable_dir {
+                subdirs.push((path, relative));
+            }
+        }
+        for subdir in subdirs.into_iter().rev() {
+            stack.push(subdir);
+        }
+    }
+
+    (results, truncated)
+}
+
 /// Read a directory, optionally including hidden entries, sorted with
 /// directories first and then case-insensitively by name.
 pub fn read_entries(dir: &Path, show_hidden: bool) -> io::Result<Vec<Entry>> {
@@ -395,5 +482,40 @@ mod tests {
         assert_eq!(classify("pdf"), FileKind::Document);
         assert_eq!(classify("txt"), FileKind::Text);
         assert_eq!(classify("bin"), FileKind::Other);
+    }
+
+    #[test]
+    fn recursive_search_matches_names_in_subfolders() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("fex-search-{}-{stamp}", std::process::id()));
+        fs::create_dir_all(root.join("docs/nested")).unwrap();
+        fs::write(root.join("report.txt"), "a").unwrap();
+        fs::write(root.join("docs/report-final.md"), "b").unwrap();
+        fs::write(root.join("docs/nested/REPORT.pdf"), "c").unwrap();
+        fs::write(root.join(".hidden-report"), "d").unwrap();
+
+        let (results, truncated) = search_entries(&root, "report", false, 100);
+        assert!(!truncated);
+        let mut relatives: Vec<String> = results.into_iter().map(|hit| hit.relative).collect();
+        relatives.sort();
+        assert_eq!(
+            relatives,
+            [
+                "docs/nested/REPORT.pdf",
+                "docs/report-final.md",
+                "report.txt"
+            ]
+        );
+
+        let (hidden, _) = search_entries(&root, "hidden", true, 100);
+        assert_eq!(hidden.len(), 1);
+        let (limited, truncated) = search_entries(&root, "report", false, 1);
+        assert_eq!(limited.len(), 1);
+        assert!(truncated);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

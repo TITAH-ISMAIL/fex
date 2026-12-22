@@ -109,8 +109,10 @@ open. Narrower terminals get an adapting layout with a full-width file list.
   shortcuts. Shortcut hints update with your keymap. The menu scrolls to keep
   the highlighted row visible on short terminals.
 - **Inline editing and dialogs** — a location bar (`Ctrl+L`, supports `~`,
-  absolute and relative paths), New folder / New file / Rename / Open with
-  prompts with validation errors, and a red danger-styled delete confirmation.
+  absolute and relative paths) that you can also open by clicking the current
+  path or blank address-bar space, plus New folder / New file / Rename / Open
+  with prompts with validation errors, and a red danger-styled delete
+  confirmation.
 - **Sorting** — click the Name, Size or Modified headings, press `s` to cycle
   fields (`Name`, `Size`, `Modified`, `Created`, `Accessed`, `Type`) and `S` to
   reverse direction, or pick any field plus **Reverse sort order** from the
@@ -127,6 +129,12 @@ open. Narrower terminals get an adapting layout with a full-width file list.
   a readable decode note instead of failing silently.
 - **Live filter** — press `/`, type to narrow the list, `Enter` to keep it,
   `Esc` to cancel, and `Esc` again to clear an applied filter.
+- **Global search** — press `Ctrl+F` or click the `⌕ Search` field on the
+  right side of the address bar to search every subfolder of the current
+  folder recursively (case-insensitive, up to 300 matches, symlinked folders
+  not followed). Move with arrows or the mouse, `Enter` or click opens the
+  selected result, `Esc` closes, and `Ctrl+U` clears the query. Relative paths
+  are shown next to each hit.
 - **Hidden files** — toggle dotfiles with `.`.
 - **Open with the system default app** — `Enter` on a file launches it with
   `xdg-open` (Linux/BSD), `open` (macOS), or `start` (Windows). Use `o` for a
@@ -188,6 +196,9 @@ Requires Rust 1.88+ (edition 2024).
 | `Ctrl+K` | Open Settings directly on the Keyboard shortcuts tab |
 | `s` / `S` | Cycle sort field / reverse sort direction |
 | `/` | Filter current folder (live, case-insensitive) |
+| `Ctrl+F` | Global search across all subfolders of the current folder |
+| Click current path / address bar | Edit the path in the location field |
+| Click `⌕ Search` field | Open global search |
 | `Enter` / `Esc` in filter | Apply / cancel typing |
 | `Ctrl+U` | Clear the input in filter, location and prompt fields |
 | `.` | Toggle hidden files |
@@ -278,7 +289,8 @@ resets. Use `Tab`/`Shift+Tab` or click the tab labels to switch sections. See
 | Input | Action |
 | --- | --- |
 | Left-click toolbar button | Back, Forward, Up, Home, Refresh, New tab, Theme |
-| Left-click breadcrumb / place | Navigate to that folder |
+| Left-click breadcrumb / place | Navigate to that folder (current path edits it) |
+| Left-click Search field | Open global search |
 | Left-click tab / `×` | Switch to / close that tab |
 | Left-click column heading | Sort by that column (again to reverse) |
 | Left-click row | Select; `Ctrl` toggles, `Shift` selects a range |
